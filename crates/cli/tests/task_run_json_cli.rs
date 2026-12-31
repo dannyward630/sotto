@@ -175,6 +175,27 @@ fn assert_env_diff_summary(app: &App<'_>, config: &Config, project: &Path, data:
     );
 }
 
+fn locate_json(project: &Path, data: &Path, name: &str) -> std::process::Output {
+    let output = Command::new(env!("CARGO_BIN_EXE_sotto"))
+        .args(["env", "locate", name, "--json"])
+        .current_dir(project)
+        .env("SOTTO_DATA_DIR", data)
+        .env("SOTTO_PASSWORD", "incorrect-fixture-password")
+        .output()
+        .unwrap();
+    for stream in [&output.stdout, &output.stderr] {
+        let text = String::from_utf8_lossy(stream);
+        for forbidden in [
+            "synthetic-",
+            "PAYMENTS_URL_BACKUP",
+            "incorrect-fixture-password",
+        ] {
+            assert!(!text.contains(forbidden));
+        }
+    }
+    output
+}
+
 fn assert_env_locate(app: &App<'_>, config: &Config, project: &Path, data: &Path) {
     let name = "PAYMENTS_URL";
     let prod = Config {
@@ -218,6 +239,19 @@ fn assert_env_locate(app: &App<'_>, config: &Config, project: &Path, data: &Path
         ["dev      present", "prod     missing", "staging  present"]
     );
     assert!(output.stderr.is_empty());
+    for (query, present) in [(name, true), ("ABSENT", false)] {
+        let output = locate_json(project, data, query);
+        assert!(output.status.success());
+        assert!(output.stderr.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            json!([
+                {"environment": "dev", "present": present},
+                {"environment": "prod", "present": false},
+                {"environment": "staging", "present": present}
+            ])
+        );
+    }
     assert_eq!(fs::read(&config_path).unwrap(), config_before);
 }
 
@@ -315,8 +349,23 @@ fn approved_task_run_json_reports_child_outcomes_without_leaking_output() {
         org_id: None,
     };
     config.save_to(&project).unwrap();
-    let _session = FixtureSession::install(&memory);
+    let session = FixtureSession::install(&memory);
     let app = App::new(&store, &memory);
+    let empty_project = temp.path().join("empty-project");
+    fs::create_dir(&empty_project).unwrap();
+    Config {
+        project_id: store.create_project("empty fixture").unwrap().id,
+        project: "empty fixture".into(),
+        ..config.clone()
+    }
+    .save_to(&empty_project)
+    .unwrap();
+    let empty = locate_json(&empty_project, &data, "PAYMENTS_URL");
+    assert!(empty.status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&empty.stdout).unwrap(),
+        json!([])
+    );
     assert_env_diff_summary(&app, &config, &project, &data);
     assert_env_locate(&app, &config, &project, &data);
     let template_project = temp.path().join("template-project");
@@ -545,4 +594,10 @@ exec /bin/sleep 10
             );
         }
     }
+
+    drop(session);
+    let locked = locate_json(&project, &data, "PAYMENTS_URL");
+    assert!(!locked.status.success());
+    assert!(locked.stdout.is_empty());
+    assert!(!locked.stderr.is_empty());
 }

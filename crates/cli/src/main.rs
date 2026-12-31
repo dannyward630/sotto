@@ -485,10 +485,15 @@ Selection does not copy secrets or push/pull data."#)]
         prefix: Option<String>,
     },
     /// Show which environments in the current project contain a secret name.
-    #[command(after_help = "Example:\n  sotto env locate PAYMENTS_URL")]
+    #[command(
+        after_help = "Examples:\n  sotto env locate PAYMENTS_URL\n  sotto env locate PAYMENTS_URL --json"
+    )]
     Locate {
         #[arg(value_name = "NAME")]
         name: String,
+        /// Print a JSON array of environments and whether the name is present.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1553,11 +1558,18 @@ fn run() -> Result<()> {
                 print!("{}", env_template(&names, prefix.as_deref())?);
                 Ok(())
             }
-            EnvCommand::Locate { name } => {
+            EnvCommand::Locate { name, json } => {
                 let config = effective_config(&cwd, cli.env.as_deref())?;
                 ensure_unlocked(&store, &keychain)?;
                 let rows = app.env_locate(&config, &name)?;
-                print!("{}", render_env_locations(&rows));
+                if json {
+                    let locations: Vec<_> = rows.iter().map(|(environment, present)| {
+                        serde_json::json!({ "environment": environment, "present": present })
+                    }).collect();
+                    println!("{}", to_json(&locations)?);
+                } else {
+                    print!("{}", render_env_locations(&rows));
+                }
                 Ok(())
             }
         },
@@ -5338,7 +5350,7 @@ mod tests {
     fn env_locate_parses_and_renders_aligned_statuses() {
         let cli = Cli::try_parse_from(["sotto", "env", "locate", "PAYMENTS_URL"]).unwrap();
         let Some(Command::Env {
-            command: EnvCommand::Locate { name },
+            command: EnvCommand::Locate { name, json: false },
         }) = cli.command
         else {
             panic!("expected EnvCommand::Locate");
@@ -5348,7 +5360,9 @@ mod tests {
         let Err(help) = Cli::try_parse_from(["sotto", "env", "locate", "--help"]) else {
             panic!("expected locate help");
         };
-        assert!(help.to_string().contains("sotto env locate PAYMENTS_URL"));
+        assert!(help
+            .to_string()
+            .contains("sotto env locate PAYMENTS_URL --json"));
 
         let rows = [
             ("dev".into(), true),
